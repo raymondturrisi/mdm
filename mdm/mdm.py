@@ -236,9 +236,9 @@ class mdm:
         """
         new_msg = dict()
         for pair in msg.split('|'):
-            section = pair.split("=")
-            varname = section[0]
-            var = section[1]
+            varname, sep, var = pair.partition("=")
+            if not sep:
+                continue
             if _isfloat(var):
                 if _isint(var):
                     var = int(var)
@@ -267,30 +267,18 @@ class mdm:
         idx = 0
         cs_tokens = msg.split('|')
         while idx < len(cs_tokens):
-            #get the 'supposed' pair and then split into lhs and rhs
-            pair = cs_tokens[idx]
-            section = pair.split("=")
-            if len(section) != 2:
-                #bad message
-                idx+=1
+            varname, sep, var = cs_tokens[idx].partition("=")
+            idx += 1
+            if not sep:
                 continue
-            #if double quotes starts the sequence, then we have encountered a nested list
-            if len(section[1]) != 0 and "\"" == section[1][0]:
-                varname = section[0]
-                #get the start of the sequence in the list, which be the everything right after this pair
-                sos = cs_tokens.index(pair, idx)+1
-                #now find the end of the sequence
-                for eos in range(sos, len(cs_tokens)):
-                    if '\"' in cs_tokens[eos]:
-                        #in the succeeding tokens if they contain another apostrophe, then it is the last element in the nested list
-                        break
-                #Reassemble the sequence and make sure these are skipped on the next pass
-                seq = '|'.join(cs_tokens[sos:eos]).replace('\"', '')
-                new_msg.update({varname:seq}) 
-                idx+=(eos-sos)
+            #a value opening with a double quote is a nested list running until the token holding the closing quote
+            if var.startswith('"'):
+                seq = [var[1:]]
+                while '"' not in seq[-1] and idx < len(cs_tokens):
+                    seq.append(cs_tokens[idx])
+                    idx += 1
+                new_msg[varname] = '|'.join(item for item in (t.replace('"', '') for t in seq) if item)
             else: 
-                varname = section[0]
-                var = section[1]
                 if len(var) == 0:
                     var = "NA"
                 if _isfloat(var):
@@ -301,7 +289,6 @@ class mdm:
                 elif _isbool(var):
                     var = var.lower() #JSON standard
                 new_msg.update({varname:var})
-            idx+=1
         return new_msg
 
     def get_alog(self, alogf=None, include_only=[], exclude=[], use_strategies = True):
@@ -332,6 +319,9 @@ class mdm:
         data = dict()
         data.update({"info": dict()})
         data.update({"data": dict()})
+        data["info"].update({"logfile": alogf,
+                             "alias": alogf.split(os.path.sep)[-1].split('.')[0],
+                             "logstart": 0.0})
         with open(alogf, "r") as file:
             print(
                 f"{bcolors.OKGREEN}Working{bcolors.ENDC}: Reading < {alogf.split(os.path.sep)[-1]} >")
@@ -382,7 +372,10 @@ class mdm:
                             chunks.pop(idx)
                             continue
                         if(idx == 0):
-                            time = float(chunks[idx])+float(data["info"]["logstart"])
+                            try:
+                                time = float(chunks[idx]) + float(data["info"]["logstart"])
+                            except ValueError:
+                                break  # pLogger issue - can run alogrm --clean and such to properly repair the alog file
                         elif idx == 1:
                             topic = chunks[idx].strip()
                         elif idx == 2:
@@ -399,6 +392,8 @@ class mdm:
                                     msg = self.moos_alog_strats[topic](msg)
                             break
                         idx += 1
+                    if topic == "NA":
+                        continue
                     if include_only != [] and topic not in include_only or topic in exclude:
                         continue
                     if topic not in data["data"].keys():
@@ -808,7 +803,8 @@ class mdm:
             file_path = file.split(os.path.sep)
             file_path.pop()
             file_path = os.path.sep.join(file_path)
-            file_path = file_path.replace(path_upto, "")
+            if file_path.startswith(path_upto):
+                file_path = file_path[len(path_upto):]
             newdirectory = newdirectory+os.path.sep if newdirectory[-1] != os.path.sep else newdirectory
             new_file_path = newdirectory+file_path+os.path.sep
             
@@ -882,7 +878,7 @@ class mdm:
             #we either ran through the whole file finding nothing or we were passed a configuration file with a bad configuration
             if ftype == "TOPIC_IX": 
                 #the configuration type was correct for how it was passed
-                for line in file_data[linenum+1:-1]:
+                for line in file_data[linenum+1:]:
                     if line[0] == '%':
                         continue
                     #TODO: check integrity of configuration file format
@@ -919,7 +915,7 @@ class mdm:
             #we either ran through the whole file finding nothing or we were passed a configuration file with a bad configuration
             if ftype == "MOOS_TOPIC_MAPPING": 
                 #the configuration type was correct for how it was passed
-                for line in file_data[linenum+1:-1]:
+                for line in file_data[linenum+1:]:
                     #TODO: check integrity of configuration file format
                     line = line.strip()
                     if line.count('=') == 1:

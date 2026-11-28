@@ -143,12 +143,8 @@ if __name__ == '__main__':
         else:
             #if we are not, the suggested preferred method is to make a new directory next to the target file, in this directory we dump all the produced files
             #given path/to/file.alog, we would make path/to/file_mwmgr/[data_csvs/[topic1.csv, ...], data.json, ...]
-            src_path = data["info"]["logfile"][:].split(os.path.sep)
-            if len(src_path) > 1:
-                src_path.pop()
-            src_path = os.path.sep.join(src_path)
-            #given path/to/file.alog, we would make path/to/file_mwmgr/[data_csvs/[topic1.csv, ...], data.json, ...]
-            output_directory = src_path+f"{os.path.sep}{src_path.split(os.path.sep)[-1]}_mwmgr/"
+            src_path = os.path.dirname(os.path.abspath(data["info"]["logfile"]))
+            output_directory = os.path.join(src_path, os.path.basename(src_path)+"_mwmgr")+os.path.sep
         try:
             #try to make the full path
             os.makedirs(output_directory)
@@ -180,6 +176,9 @@ if __name__ == '__main__':
         #Interaction 4 - User wants to convert a whole directory
         src_directory = args.directory 
         dest_directory = output_directory
+        if dest_directory is None:
+            print(f"{bcolors.FAIL}Error{bcolors.ENDC}: Directory conversion (-d) needs an output directory (-o)")
+            exit(1)
         if os.path.exists(src_directory):
             if os.path.isdir(src_directory):
                 mgr.convert_directory(src_directory, dest_directory, include_only=include_only, exclude=exclude)
