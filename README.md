@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/raymondturrisi/mdm/main/assets/logo/mdm-logo.png" alt="mdm" width="600">
+</p>
+
 # Middleware Data Manager
 
 ---
