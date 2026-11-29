@@ -73,6 +73,14 @@ def _isint(var:str):
     except ValueError:
         return False
 
+def _count_lines(path:str, chunk_size:int = 1 << 24):
+    count, last = 0, b"\n"
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(chunk_size), b""):
+            count += block.count(b"\n")
+            last = block[-1:]
+    return count + (last != b"\n")
+
 def _isbool(var:str): 
     if var.lower() == "true" or var.lower() == "false":
         return True 
@@ -322,12 +330,15 @@ class mdm:
         data["info"].update({"logfile": alogf,
                              "alias": alogf.split(os.path.sep)[-1].split('.')[0],
                              "logstart": 0.0})
+        logstart = 0.0
+        topic_data = data["data"]
+        include_only, exclude = set(include_only), set(exclude)
+        strategies = {t: self.moos_alog_strats[t] for t in set(self.managed_moos_topics)} if use_strategies else {}
         with open(alogf, "r") as file:
             print(
                 f"{bcolors.OKGREEN}Working{bcolors.ENDC}: Reading < {alogf.split(os.path.sep)[-1]} >")
-            lines = file.readlines()
-            linenums = len(lines)
-            for linenum, line in enumerate(lines):
+            linenums = _count_lines(alogf)
+            for linenum, line in enumerate(file):
                 # Handle the header in the alog file
                 if linenum%1000 == 0:
                     print(f"On {linenum}/{linenums}", end='\r')
@@ -360,47 +371,32 @@ class mdm:
                             f"{bcolors.WARNING}Warning{bcolors.ENDC}: Undefined non-message related header:\n\t < {line} >")
                         pass
                 else:
-                    chunks = line.split(" ")
-                    idx = 0
-                    time = -1.0
-                    topic = "NA"
-                    src = "NA"
-                    msg = "NA"
-                    for component in range(0, len(chunks)):
-                        # assuming that the first three parts are the time, the topic, the source, and then the remainder of the line is the message irregardless of the whitespace
-                        if chunks[idx] == '':
-                            chunks.pop(idx)
-                            continue
-                        if(idx == 0):
-                            try:
-                                time = float(chunks[idx]) + float(data["info"]["logstart"])
-                            except ValueError:
-                                break  # pLogger issue - can run alogrm --clean and such to properly repair the alog file
-                        elif idx == 1:
-                            topic = chunks[idx].strip()
-                        elif idx == 2:
-                            src = chunks[idx].strip()
-                        elif idx == 3:
-                            msg = ''.join(chunks[idx:]).strip('\n')
-                            msg = msg.replace(',','|')
-                            if len(msg) == 0:
-                                msg = "NA"
-                            if use_strategies:
-                                #TODO: Make this work for generic types and work with suffixed standard topics
-                                #i.e. if *STATUS was provided to a mapping, will work for all matches i.e. SALLY_STATUS, LARRY_STATUS, etc..
-                                if topic in self.managed_moos_topics:
-                                    msg = self.moos_alog_strats[topic](msg)
-                            break
-                        idx += 1
+                    chunks = [c for c in line.split(" ") if c]
+                    if len(chunks) < 2:
+                        continue
+                    try:
+                        time = float(chunks[0]) + logstart
+                    except ValueError:
+                        continue  # pLogger issue - can run alogrm --clean and such to properly repair the alog file
+                    topic = chunks[1].strip()
                     if topic == "NA":
                         continue
-                    if include_only != [] and topic not in include_only or topic in exclude:
+                    if include_only and topic not in include_only or topic in exclude:
                         continue
-                    if topic not in data["data"].keys():
-                        data["data"].update({topic: [[time, msg, src]]})
-                        continue
+                    src = chunks[2].strip() if len(chunks) > 2 else "NA"
+                    msg = "NA"
+                    if len(chunks) > 3:
+                        msg = ''.join(chunks[3:]).strip('\n').replace(',', '|') or "NA"
+                        #TODO: Make this work for generic types and work with suffixed standard topics
+                        #i.e. if *STATUS was provided to a mapping, will work for all matches i.e. SALLY_STATUS, LARRY_STATUS, etc..
+                        strategy = strategies.get(topic)
+                        if strategy is not None:
+                            msg = strategy(msg)
+                    series = topic_data.get(topic)
+                    if series is None:
+                        topic_data[topic] = [[time, msg, src]]
                     else:
-                        data["data"][topic].append([time, msg, src])
+                        series.append([time, msg, src])
         return data
 
     def get_moosconf(self, moosf=None):
@@ -534,6 +530,19 @@ class mdm:
         #TODO: Add error checking to see if file exists similar to writing the CSV
         with open(fname+".json", "w") as jfile:
             json.dump(data_dict, jfile, indent=2)
+
+    def _dump_json_from_files(self, json_paths:dict, fname:str, chunk_size:int = 1 << 24):
+        with open(fname+".json", "w") as jfile:
+            if not json_paths:
+                jfile.write("{}")
+                return
+            jfile.write("{")
+            for num, (alias, path) in enumerate(json_paths.items()):
+                jfile.write(("," if num else "") + "\n  " + json.dumps(alias) + ": ")
+                with open(path, "r") as src:
+                    for block in iter(lambda: src.read(chunk_size), ""):
+                        jfile.write(block.replace("\n", "\n  "))
+            jfile.write("\n}")
 
     def alog_2_csv(self, alog_dict:dict, dirname:str = None, force_write = False, ignore_src = False, delim = ',', eol = ''):
         """Turns an alog file which has been retrieved with our algorithm into a CSV file
@@ -796,6 +805,7 @@ class mdm:
                 \r\t > Report a bug.")
 
         directory_collection = dict()
+        json_paths = dict()
 
         for fnum, file in enumerate(path_metadata['paths']):
             print(f"{bcolors.OKGREEN}Working{bcolors.ENDC}: On file {fnum+1}/{num_files}")
@@ -825,6 +835,7 @@ class mdm:
                 nickname = new_file_path+alogfile_data['info']['alias'].lower()
                 if 'json' in self.output_types:
                     self.dump_json(alogfile_data, fname=nickname)
+                    json_paths.update({alogfile_data['info']['alias']:nickname+".json"})
             elif '._moos' == file[-6:]:
                 #moosconf_data = self.get_moosconf(moosconf=file)
                 #directory_collection.update({moosconf_data['info']['alias']:moosconf_data})
@@ -843,12 +854,16 @@ class mdm:
                 nickname = new_file_path+rosbag_data['info']['alias'].lower()
                 if 'json' in self.output_types:
                     self.dump_json(rosbag_data, fname=nickname)
+                    json_paths.update({rosbag_data['info']['alias']:nickname+".json"})
             
         timenow = datetime.now()
         stamp = timenow.strftime("%Y_%m_%d_mission_data_whole")
         collection_filepath = newdirectory+stamp
         if 'json' in self.output_types:
-            self.dump_json(data_dict=directory_collection, fname = collection_filepath)
+            if list(json_paths) == list(directory_collection) and len(set(json_paths.values())) == len(json_paths):
+                self._dump_json_from_files(json_paths, fname = collection_filepath)
+            else:
+                self.dump_json(data_dict=directory_collection, fname = collection_filepath)
 
         return directory_collection
 
